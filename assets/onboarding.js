@@ -40,10 +40,8 @@ function closeOnboarding() {
 }
 
 function renderWelcome() {
-  const missing = [!TripSettings.deepseekKey() && "a DeepSeek key", !TripGoogle.hasKey() && "a Google Maps key"].filter(Boolean);
-  const keys = $("#ob-keys");
-  keys.hidden = !missing.length;
-  keys.innerHTML = missing.length ? `To generate a trip you need ${missing.join(" and ")}. <button type="button" class="link" data-act="keys">Add ${missing.length > 1 ? "them" : "it"}</button>` : "";
+  $("#ob-keys").hidden = !!TripSettings.enabled();
+  $("#ob-keys").innerHTML = 'Manual planning needs no keys. For AI, <button type="button" class="link" data-act="keys">choose an AI source</button>.';
   const trips = TripStore.list();
   const box = $("#ob-trips");
   box.hidden = !trips.length;
@@ -281,10 +279,10 @@ form.addEventListener("submit", e => {
     if (err) { goStep(i); setError(err); return; }
   }
   const a = answers();
-  if (!TripSettings.deepseekKey() || !TripGoogle.hasKey()) {
+  if (!TripSettings.enabled()) {
     TripSettings.open({
-      note: "Add both keys to generate the trip.",
-      onSaved: () => { if (TripSettings.deepseekKey() && TripGoogle.hasKey()) run(a); },
+      note: "Choose an available AI source for generation. Google Maps is optional.",
+      onSaved: () => { if (TripSettings.enabled()) run(a); },
     });
     return;
   }
@@ -335,6 +333,7 @@ function nextQuip(reset) {
   setTimeout(() => { el.textContent = list[gen.quip]; el.classList.remove("out"); }, 250);
 }
 function startScene(a) {
+  $('#ob-steps [data-s="places"]').hidden = !TripGoogle.hasKey();
   Object.assign(gen, { step: "", frac: 0, shown: 0 });
   $("#gen-emoji").textContent = "🧳";
   $("#gen-title").textContent = "Building your trip";
@@ -417,6 +416,10 @@ function renderMenu() {
   menu.innerHTML = TripStore.list().map(t => `<button type="button" role="menuitemradio" aria-checked="${t.id === active}" data-trip="${esc(t.id)}">
       <b>${esc((t.emoji ? t.emoji + " " : "") + t.title)}</b><small>${esc(fmtRange(t.start, t.end))}</small></button>`).join("") +
     `<hr><button type="button" role="menuitem" data-menu="new">New trip…</button>
+    <button type="button" role="menuitem" data-menu="edit">Edit name &amp; dates</button>
+    <button type="button" role="menuitem" data-menu="duplicate">Duplicate trip</button>
+    <button type="button" role="menuitem" data-menu="import">Import JSON…</button>
+    <button type="button" role="menuitem" data-menu="export">Export JSON</button>
     ${SAMPLES.map(s => `<button type="button" role="menuitem" data-sample="${esc(s.url)}">Add the sample “${esc(s.title)}”</button>`).join("")}
     ${hasTrip ? '<button type="button" role="menuitem" data-menu="delete" class="danger">Delete this trip</button>' : ""}`;
 }
@@ -434,12 +437,17 @@ menu.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   closeMenu();
   if (b.dataset.trip) { if (b.dataset.trip !== TripStore.activeId()) TripStore.open(b.dataset.trip); return; }
-  if (b.dataset.menu === "new") openOnboarding("ob-form");
+  if (b.dataset.menu === "new") openOnboarding();
+  else if (b.dataset.menu === "edit") TripEditor.trip(true);
+  else if (b.dataset.menu === "duplicate") TripEditor.duplicate();
+  else if (b.dataset.menu === "import") $("#import-file").click();
+  else if (b.dataset.menu === "export") TripEditor.download();
   else if (b.dataset.sample) openSample(b.dataset.sample);
   else if (b.dataset.menu === "delete") {
     const t = window.TRIP_DATA;
     if (!confirm(`Delete “${t.meta.title}”? This cannot be undone.`)) return;
-    TripStore.remove(t.id);
+    try { TripStore.remove(t.id); }
+    catch (error) { TripEditor.notice(error.message); return; }
     TripStore.open(TripStore.activeId());
   }
 });
@@ -447,5 +455,9 @@ document.addEventListener("click", e => { if (!menu.hidden && !e.target.closest(
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !menu.hidden) { closeMenu(); menuBtn.focus(); } });
 $("#top-settings")?.addEventListener("click", () => TripSettings.open());
 
+addEventListener("trip-list-changed", () => {
+  renderWelcome();
+  if (!menu.hidden) renderMenu();
+});
 if (!hasTrip) openOnboarding();
 })();

@@ -17,18 +17,19 @@ function sortDayItems(a, b) {
   return String(a.s || "").localeCompare(String(b.s || ""));
 }
 function assignSids() {
+  const taken = new Set(DAYS.flatMap(d => d.items.map(it => it.sid).filter(Boolean)));
   for (const day of DAYS) {
     day.items.forEach((it, i) => {
-      if (!it.sid) it.sid = it.uid || `d${day.d}i${i + 1}`;
+      if (!it.sid) {
+        const id = it.uid || `d${day.d}i${i + 1}`;
+        it.sid = taken.has(id) ? TripStore.newId() : id;
+        taken.add(it.sid);
+      }
       if (it.added && !it.uid) it.uid = it.sid;
     });
   }
 }
 /* The trip (including every edit) is saved with TripStore. */
-function savePlan() {
-  window.TripStore.save(D);
-  markEdited();
-}
 function markEdited(when = new Date()) {
   const el = document.querySelector(".edited");
   if (!el) return;
@@ -100,7 +101,10 @@ function ensurePlace(pid, full = false) {
   if (!p || !window.TripGoogle?.hasKey()) return Promise.resolve(null);
   return TripGoogle.details(p, { full }).then(g => {
     // A place found by name keeps its Google id, so the next session goes straight to it.
-    if (g?.placeId && !p.placeId) { p.placeId = g.placeId; savePlan(); }
+    if (g?.placeId && !p.placeId && p === P[pid]) {
+      p.placeId = g.placeId;
+      if (!TripStore.save(D)) delete p.placeId;
+    }
     return g;
   }).catch(() => null);
 }
@@ -157,7 +161,7 @@ function indexVisits() {
   DAYS.forEach(day => day.items.forEach((it, i) => { if (it.p) (VISITS[it.p] ||= []).push({ day, it, i }); }));
 }
 indexVisits();
-const kindOf = it => P[it.p]?.kind || it.c || "city";
+const kindOf = it => it.c || P[it.p]?.kind || "city";
 function prevStop(pid) {
   const v = VISITS[pid]?.[0]; if (!v) return null;
   for (let i = v.i - 1; i >= 0; i--) { const q = v.day.items[i].p; if (q && q !== pid && P[q]?.lat) return P[q]; }
@@ -255,7 +259,7 @@ function renderPop(p) {
       ${q ? `<q>${esc(q.t)}</q>` : ""}
       <div class="btns">
         <button type="button" class="btn primary" data-act="details">Open</button>
-        ${p.lat ? '<button type="button" class="btn" data-act="map">Show on map</button>' : ""}
+        ${p.lat != null && TripGoogle.hasKey() ? '<button type="button" class="btn" data-act="map">Show on map</button>' : ""}
         <a class="btn" href="${gmapsUrl(p)}" target="_blank" rel="noopener">Google Maps ↗</a>
       </div>
     </div>`;
@@ -385,7 +389,7 @@ function renderPeek(pid) {
       ${p.desc ? `<p style="margin:4px 0 0">${esc(p.desc)}</p>` : ""}
       ${ph.length > 1 ? `<h4>Photos <span style="color:var(--faint);font-weight:400">${ph.length}</span></h4><div class="photos">${p.thumbs.map((s, i) => `<img src="${esc(s)}" alt="${esc(p.name)} photo ${i + 1}" loading="lazy" decoding="async" data-i="${i}">`).join("")}</div>` : ""}
       ${p.quotes?.length ? `<h4>What visitors say</h4>${p.quotes.map(q => `<div class="quote">${esc(q.t)}<small><span class="star">${"★".repeat(q.r || 0)}</span> ${esc(q.a || "Google review")}${q.d ? " · " + esc(q.d) : ""}</small></div>`).join("")}<div><a class="btn" href="${gmapsUrl(p)}" target="_blank" rel="noopener">All ${p.reviews ? fmtCount(p.reviews) + " " : ""}reviews on Google ↗</a></div>` : ""}
-      ${p.lat ? '<div><button type="button" class="btn" id="peek-map">Show on map</button></div>' : ""}
+      ${p.lat != null && TripGoogle.hasKey() ? '<div><button type="button" class="btn" id="peek-map">Show on map</button></div>' : ""}
       <div class="foot">${TripGoogle.hasKey() ? `Photos, rating and reviews: Google Maps${p.credits.length ? ` · Photos by ${esc([...new Set(p.credits.filter(Boolean))].slice(0, 3).join(", "))}` : ""}` : "Add a Google Maps key in Settings to see photos, ratings and reviews."}</div>
     </div>`;
   $$("#peek-body img[data-i]").forEach(im => im.onclick = () => openLightbox(pid, +im.dataset.i));
@@ -410,7 +414,7 @@ function setTab(tab, opts = {}) {
   currentTab = tab;
   $$(".view").forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === tab)));
   ["itinerary", "calendar", "map"].forEach(n => $("#pane-" + n).hidden = n !== tab);
-  $("#view-note").textContent = tab === "calendar" ? "Times are suggestions, except fixed ones from the plan" : tab === "map" ? (isPhone() ? "Tap a pin or a day to explore" : "Click a pin or a day to explore") : "";
+  $("#view-note").textContent = tab === "calendar" ? "Times are suggestions, except fixed ones from the plan" : tab === "map" && TripGoogle.hasKey() ? (isPhone() ? "Tap a pin or a day to explore" : "Click a pin or a day to explore") : "";
   if (tab === "map") { mountMap("#slot-map"); renderMapFor(mapDay); }
   if (tab === "itinerary" && isWideMap()) { mountMap("#slot-itin"); renderMapFor(itinDay); }
   if (tab === "calendar") renderCalendar();
@@ -451,17 +455,21 @@ function markChip(el, n) {
   if (on) el.scrollTo({ left: on.offsetLeft - el.clientWidth / 2 + on.clientWidth / 2, behavior: "smooth" });
 }
 function renderItinerary() {
+  const closed = new Set($$("#itin-list details:not([open])").map(el => el.dataset.day));
   $("#itin-list").innerHTML = DAYS.map(day => {
     const items = day.items.map(it => {
       const p = P[it.p] || {};
-      const ytag = it.k ? `<span class="tag y-${String(it.k).toLowerCase().replace(/\s+/g, "-")}">${esc(it.k)}</span>` : "";
+      const ytag = it.k ? `<span class="tag y-${String(it.k).toLowerCase().replace(/[^a-z0-9]+/g, "-")}">${esc(it.k)}</span>` : "";
       return `${it.tr ? `<div class="leg">${icon("transport")}<span>${esc(it.tr)}</span></div>` : ""}
-      <div class="row" data-sid="${it.sid ? esc(it.sid) : ""}">
+      <div class="row" draggable="true" data-sid="${esc(it.sid)}">
         <div class="t">${it.allDay ? "<b>All day</b>" : `<b>${it.approx ? "~" : ""}${it.s}</b>${it.e}`}</div>
         ${it.p ? thumbHtml(it.p, kindOf(it)) : `<div class="thumb none" aria-hidden="true">${icon(kindOf(it))}</div>`}
         <div style="min-width:0">
           <h3>${esc(it.t)}</h3>
-          <div class="meta">${ytag}${it.p ? chip(it.p) + ratingSlot(it.p) : ""}${p.suggested ? '<span class="tag sug">Suggestion</span>' : ""}${it.added ? `<span class="tag added">Added</span><button type="button" class="added-x" data-remove="${esc(it.sid)}" aria-label="Remove ${esc(it.t)}" title="Remove this added activity">×</button>` : ""}</div>
+          <div class="meta">${ytag}${it.p ? chip(it.p) + ratingSlot(it.p) : ""}${p.suggested ? '<span class="tag sug">Suggestion</span>' : ""}${it.locked ? '<span class="tag">Locked</span>' : ""}
+            ${it.pin ? '<button class="link" data-pin="' + esc(it.sid) + '">View pin</button>' : ""}
+            ${it.link ? `<a class="link" href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">Link ↗</a>` : ""}
+            <button class="btn-s edit-item" data-edit="${esc(it.sid)}" aria-label="Edit ${esc(it.t)}">Edit</button></div>
           ${it.n ? `<p>${esc(it.n)}</p>` : ""}
         </div>
       </div>`;
@@ -472,12 +480,17 @@ function renderItinerary() {
         ${day.purpose ? `<p class="purpose">${esc(day.purpose)}</p>` : ""}
         ${day.stay ? `<div class="callout"><span class="emo" aria-hidden="true">${icon("hotel")}</span><div>Tonight: ${chip(day.stay)}</div></div>` : ""}
         ${items}
+        <div class="day-actions">
+          <button class="btn-s" data-add-day="${day.d}">＋ Add activity</button>
+          <button class="btn-s" data-copy-day="${day.d}">Copy day</button>
+        </div>
         ${planB(day)}
       </div>
     </details>`;
   }).join("");
   dayChips($("#itin-days"), false, n => openDay(n));
   markChip($("#itin-days"), itinDay);
+  for (const d of closed) $("#day-" + d)?.removeAttribute("open");
   hydrate($("#itin-list"));
 }
 {
@@ -499,153 +512,56 @@ function normTime(t) {
   if (h > 23 || mi > 59) return "";
   return `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
 }
-function normMode(m) {
-  const t = String(m || "").toLowerCase();
-  if (/walk|foot/.test(t)) return "walk";
-  if (/bus|coach/.test(t)) return "bus";
-  if (/taxi|car|drive/.test(t)) return "car";
-  return "rail";
-}
-function itemTag(kind) {
-  return kind === "food" ? "Sit-down" : kind === "nature" ? "Walk" : kind === "shop" ? "Browse" : kind === "sight" ? "Sight" : "";
-}
-function findPlanItem(sid) {
-  for (const day of DAYS) {
-    const index = day.items.findIndex(it => it.sid === sid);
-    if (index >= 0) return { day, item: day.items[index], index };
+$("#itin-list").addEventListener("click", e => {
+  const b = e.target.closest("[data-pin]");
+  if (b) {
+    const { day, item } = Planner.find(D, b.dataset.pin);
+    OpenMap.open(day.d, null, item.pin);
   }
-  return null;
+});
+const edits = Planner.history(D, TripStore.save);
+function refresh(focus) {
+  markEdited(D.updatedAt);
+  indexVisits();
+  renderHead();
+  itinDay = Math.min(focus || itinDay, DAYS.length);
+  mapDay = Math.min(focus || mapDay, DAYS.length);
+  renderItinerary();
+  if (focus && $("#day-" + focus)) $("#day-" + focus).open = true;
+  WEEKS = calendarWeeks();
+  calDayIdx = Math.min(calDayIdx, DAYS.length - 1);
+  calIdx = Math.min(calIdx, WEEKS.length - 1);
+  fillSlotDays();
+  if (currentTab === "calendar") {
+    if (focus) {
+      calDayIdx = focus - 1;
+      calIdx = WEEKS.findLastIndex(w => w <= DAYS[calDayIdx].date);
+    }
+    const { scrollTop, scrollLeft } = $("#cal-scroll");
+    renderCalendar();
+    $("#cal-scroll").scrollTop = scrollTop;
+    $("#cal-scroll").scrollLeft = scrollLeft;
+  }
+  rebuildBases();
+  dayChips($("#map-days"), true, pickMapDay);
+  markChip($("#map-days"), mapDay);
+  updateStopList();
+  invalidateRoutes();
+  if (currentTab === "map" || (currentTab === "itinerary" && isWideMap())) renderMapFor(currentTab === "map" ? mapDay : itinDay);
+  dispatchEvent(new Event("trip-edited"));
+}
+function edit(fn, focus) {
+  const result = edits.edit(fn);
+  refresh(focus || result?.focus);
+  return result;
 }
 function applyChanges(changes) {
-  if (!Array.isArray(changes) || !changes.length) return { ok: false, error: "No changes to apply." };
-  const backup = DAYS.map(day => ({ ...day, items: day.items.map(it => ({ ...it })) }));
-  const added = [], touched = new Set();
-  let focusDay = null;
   try {
-    for (const raw of changes) {
-      const op = String(raw?.op || "").toLowerCase();
-      if (op === "add") {
-        const day = DAYS.find(d => d.d === +raw.day);
-        if (!day) throw new Error("That day is not in the trip.");
-        const place = P[raw.placeId || raw.place];
-        if (!place) throw new Error("That place is not in the catalogue.");
-        const s = normTime(raw.start), e = normTime(raw.end);
-        if (!s || !e || e <= s) throw new Error("The new activity needs a valid start and end time.");
-        if (day.items.some(it => it.p === place.id && it.s === s && it.e === e)) {
-          throw new Error(`That activity is already on Day ${day.d}.`);
-        }
-        const sid = raw.sid || "add-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
-        if (findPlanItem(sid)) throw new Error("That activity id already exists.");
-        const item = {
-          sid, uid: sid, s, e, p: place.id,
-          t: String(raw.title || `Visit ${place.name}`).slice(0, 120),
-          n: String(raw.note || "").slice(0, 320),
-          k: itemTag(place.kind), c: place.kind, added: true,
-          mode: raw.travelMode ? normMode(raw.travelMode) : undefined,
-          addTravel: Number.isFinite(+raw.travelMin) ? Math.round(+raw.travelMin) : undefined,
-        };
-        day.items.push(item); added.push(item); touched.add(day.d);
-        if (focusDay == null) focusDay = day.d;
-      } else if (op === "remove") {
-        const hit = findPlanItem(raw.sid);
-        if (!hit) throw new Error(`Could not find the item ${raw.sid || ""}.`);
-        hit.day.items.splice(hit.index, 1); touched.add(hit.day.d);
-        if (focusDay == null) focusDay = hit.day.d;
-      } else if (op === "move") {
-        const hit = findPlanItem(raw.sid);
-        if (!hit) throw new Error(`Could not find the item ${raw.sid || ""}.`);
-        const target = raw.day ? DAYS.find(d => d.d === +raw.day) : hit.day;
-        if (!target) throw new Error("The target day is not in the trip.");
-        const item = hit.item;
-        const s = raw.start ? normTime(raw.start) : item.s;
-        const e = raw.end ? normTime(raw.end) : item.e;
-        if (!item.allDay || raw.start || raw.end) {
-          if (!s || !e || e <= s) throw new Error("The new time is not valid.");
-        }
-        if (s) item.s = s;
-        if (e) item.e = e;
-        if (target.d !== hit.day.d) {
-          hit.day.items.splice(hit.index, 1);
-          target.items.push(item);
-          touched.add(hit.day.d); touched.add(target.d);
-        } else touched.add(hit.day.d);
-        if (focusDay == null) focusDay = target.d;
-      } else if (op === "edit") {
-        const hit = findPlanItem(raw.sid);
-        if (!hit) throw new Error(`Could not find the item ${raw.sid || ""}.`);
-        const item = hit.item;
-        if (raw.placeId) {
-          const place = P[raw.placeId];
-          if (!place) throw new Error("That place is not in the catalogue.");
-          item.p = place.id; item.c = place.kind; item.k = itemTag(place.kind);
-        }
-        if (raw.title !== undefined) item.t = String(raw.title).slice(0, 120);
-        if (raw.note !== undefined) item.n = String(raw.note).slice(0, 320);
-        if (raw.start !== undefined || raw.end !== undefined) {
-          const s = raw.start !== undefined ? normTime(raw.start) : item.s;
-          const e = raw.end !== undefined ? normTime(raw.end) : item.e;
-          if (!item.allDay && (!s || !e || e <= s)) throw new Error("The new time is not valid.");
-          if (s) item.s = s;
-          if (e) item.e = e;
-        }
-        if (raw.travelMode !== undefined) item.mode = normMode(raw.travelMode);
-        touched.add(hit.day.d);
-        if (focusDay == null) focusDay = hit.day.d;
-      } else {
-        throw new Error("Unknown change type.");
-      }
-    }
-    DAYS.forEach(day => day.items.sort(sortDayItems));
-    const first = focusDay || [...touched].sort((a, b) => a - b)[0];
-    indexVisits();
-    savePlan();
-    renderItinerary();
-    if (currentTab === "calendar") renderCalendar();
-    invalidateRoutes();
-    if (first) {
-      // Make the map follow the edit, even if it was on the whole-trip view,
-      // another day, or had not been opened yet.
-      mapDay = first;
-      itinDay = first;
-      markChip($("#itin-days"), first);
-      updateStopList();
-      markChip($("#map-days"), first);
-      if (map) renderMapFor(first);
-      if (currentTab === "itinerary" && !isPhone()) {
-        requestAnimationFrame(() => {
-          const sec = $("#day-" + first);
-          if (sec) pageEl.scrollTo({ top: pageEl.scrollTop + sec.getBoundingClientRect().top - 128, behavior: "smooth" });
-        });
-      }
-    } else if (map) {
-      renderMapFor(currentTab === "map" ? mapDay : itinDay);
-    }
-    return { ok: true, added, touched: [...touched], focus: first };
-  } catch (err) {
-    DAYS.length = 0;
-    backup.forEach(day => DAYS.push(day));
-    indexVisits();
-    try { renderItinerary(); } catch {}
-    return { ok: false, error: err?.message || "Could not apply the changes." };
-  }
+    const result = edit(trip => Planner.aiChanges(trip, changes));
+    if (currentTab === "itinerary" && !isPhone()) openDay(result.focus);
+    return { ok: true, ...result };
+  } catch (err) { return { ok: false, error: err.message }; }
 }
-function addActivity(plan) {
-  const res = applyChanges([{
-    op: "add", day: plan.day, start: plan.start, end: plan.end,
-    placeId: plan.placeId || plan.place, title: plan.title, note: plan.note,
-    travelMode: plan.travelMode, travelMin: plan.travelMin,
-  }]);
-  return res.ok ? res.added[0] : null;
-}
-function removeActivity(sid) {
-  return applyChanges([{ op: "remove", sid }]).ok;
-}
-$("#itin-list").addEventListener("click", e => {
-  const b = e.target.closest("[data-remove]");
-  if (!b) return;
-  e.preventDefault(); e.stopPropagation();
-  removeActivity(b.dataset.remove);
-});
 
 function planB(day) {
   const parts = [];
@@ -668,15 +584,15 @@ function openDay(n, opts = {}) {
 const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const addDays = (iso, n) => { const d = dateOf(iso); d.setDate(d.getDate() + n); return isoOf(d); };
 /* Monday-based weeks covering the whole trip. */
-const WEEKS = (() => {
+function calendarWeeks() {
   const first = dateOf(DAYS[0].date);
-  let w = addDays(isoOf(first), -((first.getDay() + 6) % 7));
   const out = [];
-  for (; w <= DAYS[DAYS.length - 1].date; w = addDays(w, 7)) out.push(w);
+  for (let i = -((first.getDay() + 6) % 7); i < DAYS.length; i += 7) out.push(addDays(isoOf(first), i));
   return out;
-})();
+}
+let WEEKS = calendarWeeks();
 let calIdx = 0, calDayIdx = 0, calRenderQueued = false;
-const H0 = 5, H1 = 24;
+const H0 = 0, H1 = 24;
 const calPhone = () => matchMedia("(max-width: 700px)").matches;
 const todayISO = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
 
@@ -710,8 +626,8 @@ function renderCalendar() {
     ? `Day ${DAYS[calDayIdx].d} · ${fmtDay(DAYS[calDayIdx].date)}`
     : `Week ${calIdx + 1} · ${fmtDay(dates[0])} – ${fmtDay(dates[6])}`;
   $("#cal-hint").textContent = phone
-    ? "Tap a free time to plan something, or tap a block for details."
-    : "Drag across a free time range (or click a time) to plan something; click a block for details.";
+    ? "Tap a time to plan, or an activity to edit."
+    : "Drag activities to reschedule. Select free time to plan, or click an activity to edit.";
   const hours = [];
   for (let h = H0; h < H1; h++) hours.push(`<div class="cal-hour">${String(h).padStart(2, "0")}:00</div>`);
   const colH = `height:calc(${H1 - H0} * var(--hh))`;
@@ -725,10 +641,7 @@ function renderCalendar() {
   dates.forEach(iso => {
     const day = byDate[iso]; if (!day) return;
     day.items.filter(i => i.allDay).forEach(i => {
-      if (i.p) {
-        if (!allDay.has(i.p)) allDay.set(i.p, { pid: i.p, t: P[i.p]?.name || i.t, kind: P[i.p]?.kind || "city", days: [] });
-        allDay.get(i.p).days.push(day.d);
-      } else looseAllDay.push({ t: i.t, kind: kindOf(i), days: [day.d] });
+      looseAllDay.push({ sid: i.sid, t: i.t, kind: kindOf(i), days: [day.d] });
     });
     if (day.stay) {
       if (!allDay.has(day.stay)) allDay.set(day.stay, { pid: day.stay, t: P[day.stay]?.name || "Hotel", kind: "hotel", days: [] });
@@ -738,7 +651,7 @@ function renderCalendar() {
   const dayRange = ds => ds.length > 1 ? `Days ${Math.min(...ds)}–${Math.max(...ds)}` : `Day ${ds[0]}`;
   const allDayItems = [
     ...[...allDay.values()].map(s => `<button type="button" class="allday-ev k-${s.kind}" data-pid="${s.pid}" title="${esc(s.t)} · ${dayRange(s.days)}">${s.kind === "hotel" ? icon("hotel") : ""}${esc(s.t)}<small>${dayRange(s.days)}</small></button>`),
-    ...looseAllDay.map(s => `<button type="button" class="allday-ev k-${s.kind}" data-cal-day="${s.days[0]}" title="${esc(s.t)}">${esc(s.t)}<small>${dayRange(s.days)}</small></button>`),
+    ...looseAllDay.map(s => `<button type="button" class="allday-ev k-${s.kind}" data-edit="${esc(s.sid)}" title="${esc(s.t)}">${esc(s.t)}<small>${dayRange(s.days)}</small></button>`),
   ];
   $("#cal-alldaybar").innerHTML = allDayItems.join("");
   const cols = dates.map(iso => {
@@ -755,7 +668,7 @@ function renderCalendar() {
       const width = `calc(${100 / lanes}% - 3px)`;
       const px = hgt * 56;
       const sizeCls = px < 38 ? "tiny" : px > 92 ? "tall" : "";
-      return `<button type="button" class="ev k-${kindOf(it)} ${sizeCls}" ${it.p ? `data-pid="${it.p}"` : `data-cal-day="${day.d}"`} title="${esc(it.t)} — ${it.s}–${it.e}" style="top:calc(${top} * var(--hh));height:calc(${hgt} * var(--hh) - 2px);left:${left};width:${width}"><b>${esc(it.t)}</b><span>${it.s}–${it.e}</span></button>`;
+      return `<button type="button" class="ev k-${kindOf(it)} ${sizeCls}" draggable="true" data-edit="${esc(it.sid)}" title="${esc(it.t)} — ${it.s}–${it.e}" style="top:calc(${top} * var(--hh));height:calc(${hgt} * var(--hh) - 2px);left:${left};width:${width}"><b>${esc(it.t)}</b><span>${it.s}–${it.e}</span></button>`;
     }).join("");
     return `<div class="cal-col" data-day="${day.d}" style="${colH}">${evs}</div>`;
   }).join("");
@@ -764,7 +677,7 @@ function renderCalendar() {
     <div>${hours.join("")}</div>${cols}</div>`;
   $("#cal-prev").disabled = calPhone() ? calDayIdx === 0 : calIdx === 0;
   $("#cal-next").disabled = calPhone() ? calDayIdx === DAYS.length - 1 : calIdx === WEEKS.length - 1;
-  // Open on the first event rather than at 05:00.
+  // Open on the first event rather than at midnight.
   let earliest = H1 * 60;
   dates.forEach(iso => { const day = byDate[iso]; if (day) day.items.forEach(i => { if (!i.allDay && i.s) earliest = Math.min(earliest, toMin(i.s)); }); });
   const startMin = earliest < H1 * 60 ? Math.max(H0 * 60, earliest - 45) : 8 * 60;
@@ -772,11 +685,13 @@ function renderCalendar() {
 }
 function calClick(e) {
   if (suppressCalClick) { suppressCalClick = false; e.stopPropagation(); return; }
-  const b = e.target.closest("button[data-pid], button[data-cal-day]");
+  const item = e.target.closest("[data-edit]");
+  if (item) { e.stopPropagation(); TripEditor.activity({ sid: item.dataset.edit }); return; }
+  const b = e.target.closest("button[data-pid]");
   if (!b) return;
   e.stopPropagation();
   if (b.dataset.pid) openPeek(b.dataset.pid);
-  else openDay(+b.dataset.calDay);
+
 }
 $("#cal-scroll").addEventListener("click", calClick);
 $("#cal-alldaybar").addEventListener("click", calClick);
@@ -786,7 +701,10 @@ const slotStartEl = $("#slot-start"), slotEndEl = $("#slot-end"), slotPromptEl =
 const slotWarnEl = $("#slot-warn");
 let slotSelEl = null, slotDrag = null, slotReturnFocus = null, suppressCalClick = false;
 const slotDaySelect = $("#slot-day-select");
-slotDaySelect.innerHTML = DAYS.map(d => `<option value="${d.d}">Day ${d.d} · ${fmtDay(d.date)}</option>`).join("");
+function fillSlotDays() {
+  slotDaySelect.innerHTML = DAYS.map(d => `<option value="${d.d}">Day ${d.d} · ${fmtDay(d.date)}</option>`).join("");
+}
+fillSlotDays();
 
 function calHourHeight(col) {
   const grid = col.closest(".cal-grid");
@@ -824,7 +742,7 @@ function updateSlotOverlap() {
   const overlaps = d.items.filter(it => !it.allDay && it.s && it.e && it.s < end && it.e > start);
   if (!overlaps.length) { slotWarnEl.hidden = true; return; }
   slotWarnEl.hidden = false;
-  slotWarnEl.textContent = `This overlaps ${overlaps.map(it => `${it.t.length > 55 ? it.t.slice(0, 55) + "…" : it.t} (${it.s}–${it.e})`).join("; ")}. You can still add something, or adjust the times.`;
+  slotWarnEl.textContent = `This overlaps ${overlaps.map(it => `${it.t.length > 55 ? it.t.slice(0, 55) + "…" : it.t} (${it.s}–${it.e})`).join("; ")}. Adjust the times before saving.`;
 }
 function openSlotDialog(day, start, end) {
   const d = DAYS.find(x => x.d === +day);
@@ -836,6 +754,10 @@ function openSlotDialog(day, start, end) {
   const s = Math.max(H0 * 60, Math.min(start, 23 * 60));
   let e = Math.max(s + 15, Math.min(end, 23 * 60 + 45));
   if (e <= s) e = Math.min(23 * 60 + 45, s + 60);
+  if (!TripSettings.enabled()) {
+    TripEditor.activity({ day: d.d, start: minLabel(s), end: minLabel(e) });
+    return;
+  }
   $("#slot-day").textContent = `Day ${d.d} · ${fmtDay(d.date)}`;
   slotDaySelect.value = String(d.d);
   slotStartEl.value = minLabel(s);
@@ -861,12 +783,12 @@ function initCalendarSelection() {
     if (e.button !== 0) return;
     const col = e.target.closest(".cal-col");
     if (!col || !col.dataset.day) return;
-    const onEvent = !!e.target.closest(".ev");
+    if (e.target.closest(".ev")) return;
     const start = yToMin(col, e.clientY);
     const touch = e.pointerType === "touch";
-    const state = { col, day: +col.dataset.day, start, startY: e.clientY, end: start + 60, moved: false, touch, onEvent };
+    const state = { col, day: +col.dataset.day, start, startY: e.clientY, end: start + 60, moved: false, touch };
     slotDrag = state;
-    if (!touch && !onEvent) {
+    if (!touch) {
       e.preventDefault();
       renderCalSel(col, start, start + 60);
     }
@@ -886,7 +808,6 @@ function initCalendarSelection() {
       document.removeEventListener("pointercancel", cancel);
       if (!slotDrag) return;
       if (touch && state.moved) { slotDrag = null; return; }
-      if (state.onEvent && !state.moved) { slotDrag = null; clearCalSel(); return; }
       let end = state.moved ? state.end : state.start + 60;
       if (end <= state.start) end = state.start + 15;
       end = Math.min(end, 23 * 60 + 45);
@@ -912,6 +833,66 @@ function initCalendarSelection() {
   });
 }
 initCalendarSelection();
+$("#slot-manual").onclick = () => {
+  closeSlotDialog();
+  TripEditor.activity({ day: +slotDaySelect.value, start: slotStartEl.value, end: slotEndEl.value });
+};
+
+// Drag within the calendar preserves duration. Dropping on a day in the
+// itinerary preserves the original time, including all-day activities.
+let drag = null;
+pageEl.addEventListener("dragstart", e => {
+  if (e.target.closest("a")) return;
+  const row = e.target.closest(".row[data-sid], .ev[data-edit]");
+  if (!row) return;
+  const sid = row.dataset.sid || row.dataset.edit;
+  const { item } = Planner.find(D, sid);
+  drag = { sid, item, offset: row.matches(".ev") ? e.clientY - row.getBoundingClientRect().top : 0 };
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", item.t);
+});
+function clearDrop() {
+  clearCalSel();
+  $(".day.drop-target")?.classList.remove("drop-target");
+}
+function dropTarget(event) {
+  if (!drag) return null;
+  const el = event.target.closest(".cal-col[data-day], details.day");
+  if (!el) return null;
+  const day = +el.dataset.day;
+  if (el.matches(".day")) return { day, el };
+  const start = yToMin(el, event.clientY - drag.offset);
+  return { day, el, start, end: start + toMin(drag.item.e) - toMin(drag.item.s) };
+}
+pageEl.addEventListener("dragover", e => {
+  const target = dropTarget(e);
+  if (!target) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  clearDrop();
+  if (target.start == null) target.el.classList.add("drop-target");
+  else renderCalSel(target.el, target.start, target.end);
+});
+pageEl.addEventListener("dragend", () => { drag = null; clearDrop(); });
+pageEl.addEventListener("drop", e => {
+  const target = dropTarget(e);
+  if (!target) return;
+  e.preventDefault();
+  const { sid } = drag;
+  drag = null;
+  clearDrop();
+  try {
+    edit(trip => {
+      const { item } = Planner.find(trip, sid);
+      if (target.start != null) {
+        if (target.end >= 1440) throw new Error("The activity must end before midnight.");
+        item.s = minLabel(target.start);
+        item.e = minLabel(target.end);
+      }
+      Planner.put(trip, target.day, item);
+    }, target.day);
+  } catch (error) { TripEditor.notice(error.message); }
+});
 $("#slot-form").addEventListener("submit", e => {
   e.preventDefault();
   const start = normTime(slotStartEl.value), end = normTime(slotEndEl.value);
@@ -972,11 +953,8 @@ const ROUTE_STYLE = {
 
 async function initMap() {
   if (map || mapLoading) return;
-  if (!TripGoogle.hasKey()) {
-    setMapStatus("Add a Google Maps key in Settings to see the map.", true);
-    $("#map").innerHTML = '<p class="map-empty">Add a Google Maps key in Settings to see the map.</p>';
-    return;
-  }
+  if (!TripGoogle.hasKey()) return;
+  $("#map").replaceChildren();
   mapLoading = true;
   try {
     await TripGoogle.loadMaps();
@@ -1124,7 +1102,7 @@ async function buildDayRoute(day) {
   let prev = null, pending = [];
   for (const it of day.items) {
     const txt = [it.t, it.n, it.tr].filter(Boolean).join(". ");
-    if (!it.p || !P[it.p]?.lat || it.allDay) {
+    if (!it.p || P[it.p]?.lat == null || it.allDay) {
       if (txt) pending.push({ text: txt, s: it.s });
       continue;
     }
@@ -1221,7 +1199,26 @@ function setMapStatus(text, warn = false) {
 }
 function invalidateRoutes() { routesFor = null; routesHave = false; }
 
+function renderStopLinks(n) {
+  const days = n ? [DAYS[n - 1]].filter(Boolean) : DAYS;
+  const sections = days.map(day => {
+    const ids = new Set([day.city, ...day.items.map(it => it.p), day.stay].filter(id => P[id]));
+    if (!ids.size) return "";
+    const links = [...ids].map(id => {
+      const p = P[id], city = p.kind === "city" ? "" : P[p.city || day.city]?.name;
+      const name = city && !p.placeId ? p.name + ", " + city : p.name;
+      return `<a href="${esc(gmapsUrl({ ...p, name }))}" target="_blank" rel="noopener noreferrer">${icon(p.kind)}<span>${esc(p.name)}</span> ↗</a>`;
+    });
+    return `<h3>Day ${day.d} · ${fmtDay(day.date)}</h3>${links.join("")}`;
+  });
+  $("#map").innerHTML = `<div class="stop-links"><button class="btn primary" type="button">View trip map</button>
+    <p>See city centers and your activity pins with OpenStreetMap.</p><h2>Open in Google Maps</h2>
+    <p>Choose a stop to see it on the map. Add a Google key in Settings for embedded routes.</p>
+    ${sections.join("") || "<p>Add a place to an activity to see it here.</p>"}</div>`;
+  $("#map .stop-links button").onclick = () => OpenMap.open(n);
+}
 function renderMapFor(n) {
+  if (!map && !TripGoogle.hasKey()) { renderStopLinks(n); return; }
   if (!map || !mapReady) { pendingRender = n; return; }
   const token = ++mapToken;
   clearMarkers();
@@ -1234,7 +1231,7 @@ function renderMapFor(n) {
   } else {
     const day = DAYS[n - 1]; if (!day) { renderMapFor(0); return; }
     const seen = [];
-    day.items.forEach(it => { if (it.p && P[it.p]?.lat && !it.allDay && !seen.includes(it.p)) seen.push(it.p); });
+    day.items.forEach(it => { if (it.p && P[it.p]?.lat != null && !it.allDay && !seen.includes(it.p)) seen.push(it.p); });
     if (!seen.length) { renderMapFor(0); return; }
     seen.forEach((id, i) => addPin(P[id], String(i + 1), "", null, { prio: i + 1 }));
     pts = seen.map(ll);
@@ -1244,7 +1241,6 @@ function renderMapFor(n) {
   if (routesFor === n && routesHave) {
     const legend = $("#route-legend");
     if (legend) legend.hidden = currentTab !== "map";
-    setMapStatus("");
     return;
   }
   routesFor = n;
@@ -1262,7 +1258,7 @@ function renderMapFor(n) {
       const routePts = result.features.flatMap(f => f.geometry.coordinates);
       fitTo([...pts, ...routePts], 60, n ? 15 : 11);
     }
-    if (result.features.length && result.approximate) setMapStatus("Some legs could not be routed — showing direct lines.", true);
+    if (result.features.length && result.approximate) setMapStatus("Some routes or times are estimates. Check the schedule before traveling.", true);
     else setMapStatus("");
   }, 220);
 }
@@ -1276,7 +1272,7 @@ function showDayOnMap(n) {
   updateStopList();
 }
 function showPlaceOnMap(pid) {
-  const p = P[pid]; if (!p?.lat) return;
+  const p = P[pid]; if (p?.lat == null || !TripGoogle.hasKey()) return;
   const v = VISITS[pid]?.[0];
   const wideItin = currentTab === "itinerary" && matchMedia("(min-width: 1380px)").matches;
   if (wideItin) renderMapFor(v ? v.day.d : itinDay);
@@ -1292,6 +1288,7 @@ function showPlacesOnMap(ids) {
   setTab("map"); mapDay = 0; markChip($("#map-days"), 0); updateStopList();
   mapToken++; clearTimeout(routeTimer);
   invalidateRoutes();
+  if (!TripGoogle.hasKey()) return;
   whenMapReady(() => {
     pendingRender = null;
     clearMarkers();
@@ -1306,26 +1303,28 @@ dayChips($("#map-days"), true, pickMapDay);
 markChip($("#map-days"), 0);
 
 /* Bases: consecutive nights in the same place (a city on a day with no hotel). */
-const BASES = [];
-for (const day of DAYS) {
-  const id = day.stay && P[day.stay]?.lat != null ? day.stay : P[day.city]?.lat != null ? day.city : null;
-  if (!id) continue;
-  const last = BASES[BASES.length - 1];
-  // A last day without a hotel, in the same city, still belongs to that base.
-  const sameCity = last && !day.stay && (P[last.id].kind === "city" ? last.id : P[last.id].city) === day.city;
-  if (last?.id === id || sameCity) last.days.push(day.d); else BASES.push({ id, days: [day.d] });
-}
-const baseName = id => { const p = P[id]; return p.kind === "city" ? p.name : P[p.city]?.name || p.name; };
-/* Whole-trip stop list: names next to numbered pins, without colliding map labels. */
-const STOP_LIST = (() => {
+let BASES, STOP_LIST;
+function rebuildBases() {
+  BASES = [];
+  for (const day of DAYS) {
+    const id = [day.stay, day.city, ...day.items.map(it => it.p)].find(id => P[id]?.lat != null);
+    if (!id) continue;
+    const last = BASES[BASES.length - 1];
+    // A last day without a hotel, in the same city, still belongs to that base.
+    const sameCity = last && !day.stay && (P[last.id].kind === "city" ? last.id : P[last.id].city) === day.city;
+    if (last?.id === id || sameCity) last.days.push(day.d); else BASES.push({ id, days: [day.d] });
+  }
+  const baseName = id => { const p = P[id]; return p.kind === "city" ? p.name : P[p.city]?.name || p.name; };
+  /* Whole-trip stop list: names next to numbered pins, without colliding map labels. */
   const byId = new Map();
   BASES.forEach(b => { if (!byId.has(b.id)) byId.set(b.id, []); byId.get(b.id).push(b.days); });
-  return [...byId].map(([id, runs], i) => {
+  STOP_LIST = [...byId].map(([id, runs], i) => {
     const total = runs.reduce((s, r) => s + r.length, 0);
     const span = runs.map(r => r.length > 1 ? `${r[0]}–${r[r.length - 1]}` : `${r[0]}`).join(" · ");
     return { id, label: baseName(id), days: (total > 1 ? "Days " : "Day ") + span, day: runs[0][0], n: i + 1 };
   });
-})();
+}
+rebuildBases();
 function renderStopList() {
   const list = $("#map-stops");
   if (!list) return;
@@ -1342,7 +1341,7 @@ function renderDayStopList(n) {
   if (!list || !day) return;
   const seen = [];
   for (const it of day.items) {
-    if (!it.p || !P[it.p]?.lat || it.allDay) continue;
+    if (!it.p || P[it.p]?.lat == null || it.allDay) continue;
     if (seen.some(x => x.id === it.p)) continue;
     seen.push({ id: it.p, s: it.s });
   }
@@ -1357,10 +1356,18 @@ function renderDayStopList(n) {
 }
 function updateStopList() {
   const el = $("#map-stops"); if (!el) return;
+  if (!map && !TripGoogle.hasKey()) { el.hidden = true; return; }
   if (mapDay === 0) { renderStopList(); el.hidden = false; }
   else { renderDayStopList(mapDay); el.hidden = false; }
 }
-renderStopList(); updateStopList();
+updateStopList();
+addEventListener("trip-settings", () => {
+  if (!map && TripGoogle.hasKey()) {
+    updateStopList();
+    renderItinerary();
+    if (currentTab === "map" || (isWideMap() && currentTab === "itinerary")) setTab(currentTab, { hash: false });
+  }
+});
 
 /* ---------- Hash routes (#calendar, #day-3, #place-kyoto) ---------- */
 let suppressHash = false;
@@ -1423,7 +1430,7 @@ const storedTab = store.get("trip-tab", "itinerary");
 setTab(["itinerary", "calendar", "map"].includes(hashRoute) ? hashRoute : storedTab, { hash: false });
 if (isPhone()) setView(["calendar", "map"].includes(currentTab) ? currentTab : "itinerary");
 if (hashRoute.startsWith("day-") || hashRoute.startsWith("place-")) applyRoute();
-if (store.get("trip-chat-open", true) === false) document.body.classList.add("chat-closed");
+if (store.get("trip-chat-open", !!TripSettings.enabled()) === false) document.body.classList.add("chat-closed");
 $("#chat-close").onclick = () => setChatOpen(false);
 $("#chat-open").onclick = () => setChatOpen(true);
 $("#print").onclick = () => window.print();
@@ -1437,7 +1444,10 @@ function openChat() {
 window.TripUI = {
   D, P, DAYS, META, md, inline, chip, esc, fmtDay, kindOf, gmapsUrl, live, ensurePlace,
   openDay, openPeek, closePeek, showPlacesOnMap, showPop, hidePop, isPhone,
-  addActivity, removeActivity, applyChanges, showDayOnMap, openChat, openSlotDialog,
+  edit, applyChanges,
+  undo() { edits.undo(); refresh(); }, redo() { edits.redo(); refresh(); },
+  get canUndo() { return edits.canUndo; }, get canRedo() { return edits.canRedo; },
+  get currentDay() { return itinDay; }, showDayOnMap, openChat, openSlotDialog,
   get currentTab() { return currentTab; },
 };
 })();

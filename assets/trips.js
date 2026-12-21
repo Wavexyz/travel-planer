@@ -13,11 +13,22 @@ function get(id) {
   return t && t.meta && Array.isArray(t.days) && t.places ? t : null;
 }
 function save(trip) {
-  trip.updatedAt = new Date().toISOString();
-  if (!write(PREFIX + trip.id, trip)) return false;
+  const key = PREFIX + trip.id;
+  let previous;
+  try { previous = localStorage.getItem(key); } catch { return false; }
+  const updatedAt = new Date().toISOString();
+  if (!write(key, { ...trip, updatedAt })) return false;
   const idx = list().filter(t => t.id !== trip.id);
-  idx.unshift({ id: trip.id, title: trip.meta.title, emoji: trip.meta.emoji || "", start: trip.meta.start, end: trip.meta.end, updatedAt: trip.updatedAt });
-  return write(INDEX, idx);
+  idx.unshift({ id: trip.id, title: trip.meta.title, emoji: trip.meta.emoji || "", start: trip.meta.start, end: trip.meta.end, updatedAt });
+  if (!write(INDEX, idx)) {
+    try {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    } catch {}
+    return false;
+  }
+  trip.updatedAt = updatedAt;
+  return true;
 }
 function remove(id) {
   try {
@@ -31,9 +42,11 @@ function activeId() { try { return localStorage.getItem(ACTIVE) || ""; } catch {
 function setActive(id) { try { id ? localStorage.setItem(ACTIVE, id) : localStorage.removeItem(ACTIVE); } catch {} }
 function newId() { return "t-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 /* Show another trip. The page is built around one trip, so reload it. */
-function open(id) {
+function open(id, tab) {
   setActive(id);
-  location.href = location.pathname + location.search;
+  if (tab) write("trip-tab", tab);
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  location.reload();
 }
 /* prepare(trip) runs before saving, e.g. to find places that have no coordinates yet. */
 async function importSample(url, prepare) {
@@ -43,7 +56,7 @@ async function importSample(url, prepare) {
   if (prepare) await prepare(trip);
   trip.id = newId();
   trip.createdAt = new Date().toISOString();
-  if (!save(trip)) throw new Error("This browser's storage is full.");
+  if (!window.TripStore.save(trip)) throw new Error("This browser's storage is full.");
   return trip;
 }
 

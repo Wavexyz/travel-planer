@@ -4,7 +4,11 @@
    in this browser only. Saving fires a "trip-settings" event. */
 (() => {
 const $ = s => document.querySelector(s);
-const K_DS = "deepseek-key", K_MODEL = "deepseek-model";
+const K_DS = Cloud.prefix + "deepseek-key", K_MODEL = Cloud.prefix + "deepseek-model";
+const source = $("#ai-source"), sourceKey = Cloud.prefix + "ai-source";
+const hosted = () => !!Cloud.ai && get(sourceKey) === "hosted";
+const enabled = () => get(sourceKey) === "hosted" ? !!Cloud.ai : !!deepseekKey();
+source.onchange = () => $("#personal-ai").hidden = source.value === "hosted";
 const dialog = $("#settings"), statusEl = $("#settings-status");
 const dsInput = $("#key"), gInput = $("#gkey"), mapIdInput = $("#mapid"), modelSel = $("#model");
 let onSaved = null, returnFocus = null;
@@ -18,6 +22,11 @@ const model = () => { const m = get(K_MODEL); return LEGACY_MODEL[m] || m || "de
 
 function setStatus(text, cls = "") { statusEl.textContent = text; statusEl.className = "settings-status" + (cls ? " " + cls : ""); }
 function fill() {
+  $("#ai-provider").hidden = !Cloud.ai;
+  source.value = hosted() ? "hosted" : "personal";
+  source.onchange();
+  if (Cloud.ai) $("#hosted-description").textContent = "Hosted requests send trip details through this server to " +
+    Cloud.ai.provider + " (" + Cloud.ai.model + "). Up to " + Cloud.ai.limit + " requests daily. No automatic switching.";
   for (const [input, saved, label] of [[dsInput, deepseekKey(), "sk-…"], [gInput, get(TripGoogle.K_KEY), "AIza…"]]) {
     input.value = "";
     input.type = "password";
@@ -37,7 +46,7 @@ function open(opts = {}) {
   returnFocus = document.activeElement;
   if (opts.note) setStatus(opts.note);
   if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
-  const first = opts.focus === "google" ? gInput : opts.focus === "deepseek" ? dsInput : (!deepseekKey() ? dsInput : !get(TripGoogle.K_KEY) ? gInput : dsInput);
+  const first = Cloud.ai && !get(K_DS) ? source : opts.focus === "google" ? gInput : opts.focus === "deepseek" ? dsInput : (!deepseekKey() ? dsInput : !get(TripGoogle.K_KEY) ? gInput : dsInput);
   setTimeout(() => first.focus(), 30);
 }
 function close() {
@@ -53,6 +62,7 @@ $("#settings-form").addEventListener("submit", e => {
   if (g) set(TripGoogle.K_KEY, g);
   set(TripGoogle.K_MAPID, mapIdInput.value.trim());
   set(K_MODEL, modelSel.value);
+  set(sourceKey, source.value);
   const cb = onSaved;
   onSaved = null;
   close();
@@ -78,5 +88,5 @@ $("#settings-close").addEventListener("click", close);
 dialog.addEventListener("click", e => { if (e.target === dialog) close(); });
 dialog.addEventListener("close", () => { onSaved = null; });
 
-window.TripSettings = { open, close, deepseekKey, model, K_DS, K_MODEL };
+window.TripSettings = { open, close, hosted, enabled, deepseekKey, model, K_DS, K_MODEL };
 })();

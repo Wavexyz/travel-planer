@@ -5,9 +5,19 @@
   "type": "module",
   "description": "An open-source trip planner: answer a few questions, get a day-by-day itinerary with calendar, map, live photos, routes and a trip assistant.",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "city-timezones": "^1.3.4",
+    "leaflet": "^1.9.4",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
   }
 }

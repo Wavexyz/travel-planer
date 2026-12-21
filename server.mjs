@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-/**
- * Tiny static server for the trip site.
- *
- * Why not `python -m http.server`? The map is served as PMTiles archives, and
- * PMTiles needs HTTP Range requests. Python's built-in server ignores Range,
- * so MapLibre would download every 50 MB archive in full. This server supports
- * Range, ETags and the MIME types the map needs.
- *
- *   npm start            → http://127.0.0.1:4173 (opens your browser)
- *   npm start -- --no-open
- *   PORT=8080 npm start
- */
+/* The API and public planner assets share one origin. */
+import { createApi } from "./backend/api.mjs";
 import http from "node:http";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -19,9 +9,11 @@ import { fileURLToPath } from "node:url";
 import { exec } from "node:child_process";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const HOST = "127.0.0.1";
+const HOST = process.env.HOST || "127.0.0.1";
+if (HOST !== "127.0.0.1" && !process.env.APP_ORIGIN) throw new Error("Set APP_ORIGIN when listening outside localhost.");
+const api = await createApi();
 const START_PORT = Number(process.env.PORT) || 4173;
-const OPEN = !process.argv.includes("--no-open") && process.env.NO_OPEN !== "1";
+const OPEN = HOST === "127.0.0.1" && process.env.NODE_ENV !== "production" && !process.argv.includes("--no-open") && process.env.NO_OPEN !== "1";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -43,29 +35,6 @@ const MIME = {
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
 };
-const LONG_CACHE = /^\/(img|tiles|fonts|sprites|vendor)\//;
-
-/* Minimal valid MapLibre glyph PBF with no glyphs, used when a range is not
-   shipped. Keeps the map quiet instead of logging 404s for exotic codepoints. */
-function varint(n) {
-  const out = [];
-  while (n > 127) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
-  out.push(n);
-  return Buffer.from(out);
-}
-function lenField(field, buf) {
-  return Buffer.concat([Buffer.from([(field << 3) | 2]), varint(buf.length), buf]);
-}
-function emptyGlyphPbf(range) {
-  const stack = Buffer.concat([lenField(1, Buffer.from("Sans Regular")), lenField(2, Buffer.from(range))]);
-  return Buffer.concat([lenField(1, stack)]);
-}
-function glyphFallback(urlPath) {
-  const m = /^\/fonts\/noto-(?:regular|medium|italic)-(\d+)-(\d+)\.pbf$/.exec(urlPath);
-  if (!m) return null;
-  return emptyGlyphPbf(`${m[1]}-${m[2]}`);
-}
-
 function send(res, status, body, headers = {}) {
   res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", ...headers });
   res.end(body);
@@ -93,10 +62,11 @@ async function resolveFile(urlPath) {
   try { p = decodeURIComponent(urlPath); } catch { return null; }
   if (p.includes("\0")) return null;
   if (p === "/" || p === "") p = "/index.html";
-  if (p.endsWith("/")) p += "index.html";
+  if (/^\/vendor\/leaflet\.(js|css)$/.test(p)) p = "/node_modules/leaflet/dist/" + path.basename(p);
+  else if (!/^\/(index\.html|assets\/[\w-]+\.(js|css|svg)|icons\/[\w-]+\.png|samples\/[\w-]+\.json|skills\/itinerary\.md)$/.test(p)) return null;
   const abs = path.resolve(ROOT, "." + p);
   if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) return null;
-  if (path.basename(abs).startsWith(".DS_Store")) return null;
+
   try {
     const s = await stat(abs);
     if (s.isDirectory()) {
@@ -110,24 +80,16 @@ async function resolveFile(urlPath) {
 }
 
 async function handler(req, res) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-Frame-Options", "DENY");
+  const urlPath = new URL(req.url, "http://localhost").pathname;
+  if (urlPath.startsWith("/api/")) return api.handle(req, res, urlPath);
   if (req.method !== "GET" && req.method !== "HEAD") {
     return send(res, 405, "Method not allowed", { Allow: "GET, HEAD" });
   }
-  const urlPath = new URL(req.url, "http://localhost").pathname;
   const file = await resolveFile(urlPath);
-  if (!file) {
-    const glyph = glyphFallback(urlPath);
-    if (glyph) {
-      res.writeHead(200, {
-        "Content-Type": "application/x-protobuf",
-        "Content-Length": glyph.length,
-        "Cache-Control": "public, max-age=86400",
-        "X-Content-Type-Options": "nosniff",
-      });
-      return req.method === "HEAD" ? res.end() : res.end(glyph);
-    }
-    return send(res, 404, "Not found");
-  }
+  if (!file) return send(res, 404, "Not found");
 
   const ext = path.extname(file.abs).toLowerCase();
   const type = MIME[ext] || "application/octet-stream";
@@ -137,7 +99,7 @@ async function handler(req, res) {
     "Accept-Ranges": "bytes",
     ETag: etag,
     "Last-Modified": new Date(file.mtime).toUTCString(),
-    "Cache-Control": LONG_CACHE.test(urlPath) ? "public, max-age=86400" : "no-cache",
+    "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
   };
 
@@ -189,7 +151,7 @@ function listen(port, attempts = 12) {
       });
     });
     server.once("error", err => {
-      if (err.code === "EADDRINUSE" && attempts > 0) {
+      if (err.code === "EADDRINUSE" && attempts > 0 && !process.env.APP_ORIGIN) {
         listen(port + 1, attempts - 1).then(resolve, reject);
       } else reject(err);
     });
@@ -200,9 +162,9 @@ function listen(port, attempts = 12) {
 const server = await listen(START_PORT);
 const port = server.address().port;
 const url = `http://${HOST}:${port}/`;
-console.log(`\n  Japan in Autumn\n  ${url}\n  Serving ${ROOT}\n  Press Ctrl+C to stop.\n`);
+console.log(`\n  Travel planner\n  ${url}\n  Serving ${ROOT}\n  Press Ctrl+C to stop.\n`);
 openBrowser(url);
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => { server.close(() => process.exit(0)); });
+  process.on(sig, () => { server.close(async () => { await api.close(); process.exit(0); }); });
 }

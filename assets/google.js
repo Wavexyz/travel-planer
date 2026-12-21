@@ -3,9 +3,9 @@
    A trip stores only Google place ids and coordinates. Photos, ratings,
    addresses and reviews are fetched live and kept for this browser session. */
 (() => {
-const K_KEY = "google-maps-key";
-const K_MAPID = "google-map-id";
-const SESSION_KEY = "google-places-session-v1";
+const K_KEY = Cloud.prefix + "google-maps-key";
+const K_MAPID = Cloud.prefix + "google-map-id";
+const SESSION_KEY = Cloud.prefix + "google-places-session-v1";
 const PLACES = "https://places.googleapis.com/v1";
 const BASIC = "id,displayName,formattedAddress,location,rating,userRatingCount,photos,primaryTypeDisplayName,googleMapsUri";
 const FULL = BASIC + ",editorialSummary,reviews";
@@ -91,7 +91,10 @@ async function placesFetch(path, { method = "GET", body, fields }) {
 
 /* Find one place by text, optionally biased to a point. */
 async function search(text, near, radius = 30000) {
-  const body = { textQuery: String(text).slice(0, 200), pageSize: 1 };
+  return (await searchMany(text, near, radius, 1))[0] || null;
+}
+async function searchMany(text, near, radius = 30000, pageSize = 5) {
+  const body = { textQuery: String(text).slice(0, 200), pageSize };
   if (near?.lat != null) {
     body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lng }, radius: Math.min(50000, radius) } };
   }
@@ -99,9 +102,10 @@ async function search(text, near, radius = 30000) {
     method: "POST", body,
     fields: "places.id,places.displayName,places.location,places.formattedAddress",
   });
-  const p = j.places?.[0];
-  if (!p?.location) return null;
-  return { placeId: p.id, name: p.displayName?.text || "", lat: p.location.latitude, lng: p.location.longitude, address: p.formattedAddress || "" };
+  return (j.places || []).filter(p => p.location && p.displayName?.text).map(p => ({
+    placeId: p.id, name: p.displayName.text, lat: p.location.latitude, lng: p.location.longitude,
+    address: p.formattedAddress || "",
+  }));
 }
 
 function normalize(j, full) {
@@ -177,6 +181,6 @@ function photoUrl(photo, w = 800) {
 
 window.TripGoogle = {
   key, mapId, hasKey: () => !!key(), K_KEY, K_MAPID,
-  loadMaps, search, details, cachedDetails, photoUrl, reportError,
+  loadMaps, search, searchMany, details, cachedDetails, photoUrl, reportError,
 };
 })();

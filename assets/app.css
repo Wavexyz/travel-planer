@@ -742,3 +742,78 @@ body[data-mode="onboard"] .app { display: none; }
   .tag { border: .5pt solid #ccc; }
   a { text-decoration: none; color: #111; }
 }
+
+/* Manual planner */
+.history-btn { font-size: 21px; padding: 0 5px; }
+#wishlist { color: var(--blue); }
+.day-actions, .checks, .search-line, .place-result { display: flex; align-items: center; gap: 8px; }
+.day-actions { margin: 8px 0; }
+.day-actions button:first-child { color: var(--blue); }
+.edit-item { height: 23px; font-size: 13px; background: var(--callout); }
+.row[draggable], .ev[draggable] { cursor: grab; overflow-wrap: anywhere; }
+.day.drop-target { background: var(--sel); outline: 2px dashed var(--blue); }
+.editor [hidden], .settings-status:empty, .notice[hidden] { display: none; }
+.editor form { gap: 12px; }
+.editor form > *, .editor .field { min-width: 0; }
+.editor .field input, .editor textarea, .editor input[type=search] {
+  width: 100%; min-width: 0; padding: 9px 10px; background: var(--bg); color: var(--ink);
+  font: inherit; font-size: 15px; border-radius: 6px; border: 1px solid var(--line); resize: vertical;
+}
+.editor input:focus, .editor textarea:focus { outline: 2px solid var(--blue); }
+.editor .pair { display: grid; gap: 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.editor .settings-actions, .checks, #slot-form .settings-actions { flex-wrap: wrap; }
+.editor .danger { margin-left: auto; color: var(--d-red); }
+.editor .chat-toggle { font-size: 22px; }
+.checks { gap: 8px 18px; font-size: 14px; }
+.checks label { display: flex; gap: 5px; align-items: center; }
+.search-line button { flex-shrink: 0; }
+#place-results { max-height: 50dvh; overflow-y: auto; }
+#place-results h3 { font-size: 14px; margin: 10px 0 6px; }
+.place-result { border-top: 1px solid var(--line); padding: 10px 0; font-size: 14px; }
+.place-result > div { flex: 1; overflow-wrap: anywhere; }
+.place-result small { display: block; color: var(--muted); }
+.notice { position: fixed; left: 50%; transform: translateX(-50%); z-index: 100; bottom: 88px; width: max-content; max-width: 90vw; background: var(--ink); color: var(--bg); border-radius: 8px; padding: 10px 16px; font-size: 14px; box-shadow: var(--shadow); }
+@media (max-width: 560px) {
+  .crumb { margin-right: auto; }
+  .crumb span { display: none; }
+  .editor .field input, .editor textarea, .editor select { font-size: 16px; }
+  .editor form { padding: 16px 12px; }
+  .editor .settings-actions .btn { padding: 0 9px; }
+  .ob-top { padding: 0 6px; gap: 0; }
+  .ob-top .btn-s { padding: 0 5px; font-size: 12px; }
+}
+@media print {
+  .edit-item, .day-actions, .notice { display: none !important; }
+}
+.ob-steps li[hidden], .map-stops[hidden] { display: none; }
+.stop-links { height: 100%; overflow: auto; background: var(--side); padding: 22px; }
+.stop-links h2 { font-size: 18px; }
+.stop-links h3 { margin: 22px 0 6px; font-size: 14px; }
+.stop-links p { color: var(--muted); font-size: 14px; margin: 6px 0; }
+.stop-links a { display: flex; align-items: center; gap: 10px; text-decoration: none; padding: 10px 6px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.stop-links a:hover { background: var(--hover); }
+.stop-links span { flex: 1; overflow-wrap: anywhere; }
+.stop-links svg { width: 17px; height: 17px; color: var(--muted); }
+
+/* Signed-in workspace */
+.starting .app { display: none; }
+#startup { padding: 36px; color: var(--muted); }
+#account { padding: 22px; }
+#account form, #account-panel { padding: 18px 0 0; display: grid; gap: 14px; }
+#account [hidden], #ai-provider[hidden], #personal-ai[hidden] { display: none; }
+#account-feedback:not(:empty) { margin-top: 12px; }
+[data-account] { box-shadow: inset 0 0 0 1px var(--line); }
+@media (max-width: 560px) {
+  .topbar { gap: 1px; padding: 0 6px; }
+  .topbar .btn-s { font-size: 12px; padding: 0 5px; }
+  .topbar .history-btn { font-size: 19px; }
+  .ob-top { flex-wrap: wrap; height: auto; min-height: 48px; }
+  .ob-top .ob-brand { font-size: 13px; }
+}
+#personal-ai { display: grid; gap: 14px; }
+#open-map { width: min(860px, 96vw); padding: 18px; }
+#open-canvas { height: min(58dvh, 580px); border-radius: 8px; background: var(--side); }
+#apply-pin { margin-top: 12px; }
+#apply-pin:disabled { opacity: .5; }
+
+#account-id { overflow-wrap: anywhere; user-select: all; }

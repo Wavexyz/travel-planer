@@ -7,7 +7,6 @@
    The planning instructions come from skills/itinerary.md; the JSON contract
    below is what the page needs and stays in code. */
 (() => {
-const API = "https://api.deepseek.com/chat/completions";
 const SKILL_URL = "skills/itinerary.md";
 const DAYS_PER_CALL = 3;
 const KINDS = ["sight", "nature", "food", "hotel", "shop", "transport", "city"];
@@ -43,28 +42,16 @@ async function skill() {
   return skillText || "You are an expert travel planner. Plan realistic, specific, well-paced trips.";
 }
 
-/* ---------- DeepSeek ---------- */
-async function callJSON(system, user, { signal, maxTokens = 8000 } = {}) {
-  const key = window.TripSettings?.deepseekKey();
-  if (!key) { const e = new Error("Add a DeepSeek key in Settings."); e.status = 401; throw e; }
+/* ---------- Structured inference ---------- */
+async function callJSON(client, task, system, user, signal) {
   let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < (client.hosted ? 1 : 2); attempt++) {
     try {
-      const res = await fetch(API, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
-        // Flash without thinking: fast, cheap and supports JSON output.
-        body: JSON.stringify({
-          model: "deepseek-flash", thinking: { type: "disabled" }, temperature: 0.6, max_tokens: maxTokens,
-          response_format: { type: "json_object" },
-          messages: [{ role: "system", content: system }, { role: "user", content: user }],
-        }),
-        signal,
-      });
+      const res = await client.request(task, [{ role: "system", content: system }, { role: "user", content: user }], signal);
       if (!res.ok) {
         let detail = "";
         try { const j = await res.json(); detail = j?.error?.message || ""; } catch {}
-        const e = new Error(detail || "DeepSeek returned HTTP " + res.status); e.status = res.status;
+        const e = new Error(detail || "Planning service returned HTTP " + res.status); e.status = res.status;
         if (res.status < 500 && res.status !== 429) throw Object.assign(e, { fatal: true });
         throw e;
       }
@@ -168,7 +155,7 @@ Write days ${from}–${to} in full. Reply with JSON only, in exactly this shape:
   "places": [{"key": "kebab-case", "name": "Exact real name", "city": "city-key", "kind": "sight|nature|food|shop|transport|hotel", "query": "name, neighbourhood, city, country"}]
 }
 Rules:
-- Items in time order; "e" after "s". Include meals, travel between areas and the return to the hotel.
+- No overlapping activities. Items in time order; "e" after "s". Include meals, travel between areas and the return to the hotel.
 - "mode" is how they get TO this item from the previous one.
 - "place" is a key from "places", or a stay key or city key from the outline, or null for generic items (e.g. "Breakfast at the hotel").
 - Every place you reference (items and alts) appears in "places" unless it is a stay or city from the outline.
@@ -191,9 +178,9 @@ function cleanDay(raw, base, known, places) {
     const mode = String(it.mode || "").toLowerCase();
     if (MODES.includes(mode)) item.mode = mode;
     let s = normTime(it.s), e = normTime(it.e);
-    if (it.allDay || !s) { item.allDay = true; }
+    if (it.allDay === true) { item.allDay = true; }
     else {
-      if (!e || toMin(e) <= toMin(s)) e = minLabel(Math.min(23 * 60 + 45, toMin(s) + 60));
+      if (s && !it.e) e = minLabel(Math.min(23 * 60 + 59, toMin(s) + 60));
       item.s = s; item.e = e;
     }
     items.push(item);
@@ -270,13 +257,15 @@ async function generate(a, { onProgress = () => {}, signal } = {}) {
   const start = flexible ? [...a.months].sort().map(m => (m + "-01" > today ? m + "-01" : today)).find(canStart) : a.start;
   if (!start) throw new Error("Pick a month that hasn't ended yet.");
   let dates = Array.from({ length: n }, (_, i) => addDays(start, i));
+  const client = TripAI.connect();
+  if (client.hosted) await Cloud.checkAllowance(1 + Math.ceil(n / DAYS_PER_CALL));
   const system = await skill();
 
   // 1. Outline
   onProgress({ step: "outline", text: "Planning the route and where you'll stay…" });
   let outline;
-  for (let attempt = 0; attempt < 2 && !outline; attempt++) {
-    const o = await callJSON(system, outlinePrompt(a, dates), { signal, maxTokens: 6000 });
+  for (let attempt = 0; attempt < (client.hosted ? 1 : 2) && !outline; attempt++) {
+    const o = await callJSON(client, "outline", system, outlinePrompt(a, dates), signal);
     if (Array.isArray(o?.days) && o.days.length >= n && Array.isArray(o.cities) && o.cities.length) outline = o;
   }
   if (!outline) throw new Error("The planner did not return a complete route. Try again.");
@@ -306,7 +295,7 @@ async function generate(a, { onProgress = () => {}, signal } = {}) {
   };
   onProgress({ step: "days", text: `Writing the days (0 of ${n})…`, done: 0, total: n, preview });
   const results = await pool(chunks, 3, async ([from, to]) => {
-    const r = await callJSON(system, daysPrompt(a, outline, from, to), { signal });
+    const r = await callJSON(client, "days", system, daysPrompt(a, outline, from, to), signal);
     doneChunks++;
     const written = Math.min(n, chunks.slice(0, doneChunks).reduce((s, [f, t]) => s + t - f + 1, 0));
     onProgress({ step: "days", text: `Writing the days (${written} of ${n})…`, done: written, total: n, range: [from, to] });
@@ -332,14 +321,19 @@ async function generate(a, { onProgress = () => {}, signal } = {}) {
       tz: city?.tz || "",
     }, known, places);
   });
-  if (days.every(d => !d.items.length)) throw new Error("The planner returned empty days. Try again.");
+  Planner.validate({
+    meta: { title: outline.title || a.destination, start: dates[0], end: dates[n - 1], days: n, nights: n - 1 },
+    places, days,
+  }, { generated: true });
 
   // 3. Places on Google
   const used = new Set(days.flatMap(d => [d.stay, d.city, ...d.alts, ...d.items.map(i => i.p)]).filter(Boolean));
   const todo = Object.values(places).filter(p => p.kind === "city" || used.has(p.id));
   const report = (done, total) => onProgress({ step: "places", text: `Finding places on Google Maps (${done} of ${total})…`, done, total });
-  report(0, todo.length);
-  await locate(places, todo, { signal, onProgress: report });
+  if (TripGoogle.hasKey()) {
+    report(0, todo.length);
+    await locate(places, todo, { signal, onProgress: report });
+  }
 
   // Keep only what the plan uses, without the planner's search hints.
   const kept = {};
@@ -368,10 +362,11 @@ async function generate(a, { onProgress = () => {}, signal } = {}) {
     places: kept,
     days,
   };
+  Planner.validate(trip, { generated: true });
   trip.plan = planMarkdown(trip, outline);
   trip.chat = [
     { role: "user", md: "Plan my trip:\n" + profileText(a).split("\n").map(l => "- " + l).join("\n") },
-    { role: "ai", md: `${outline.summary || ""}\n\nThe whole plan is in the itinerary, calendar and map. Ask me to move, add or drop anything — I'll show the changes for you to approve first.` },
+    { role: "ai", md: `${outline.summary || ""}\n\nThe whole plan is in the itinerary and calendar. Ask me to move, add or drop anything — I'll show the changes for you to approve first.` },
   ];
   onProgress({ step: "done", text: "Your trip is ready." });
   return trip;

@@ -12,9 +12,10 @@
 <meta property="og:description" content="Plan a trip from a few questions: a day-by-day itinerary, calendar and map, with a trip assistant.">
 <meta property="og:type" content="website">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/app.css?v=20261102-1">
+<link rel="stylesheet" href="assets/app.css?v=20261221-1">
 </head>
-<body data-mode="trip">
+<body data-mode="trip" class="starting">
+<div id="startup" role="status">Opening your trips…</div>
 <a class="skip" href="#page">Skip to the trip</a>
 <noscript><p style="padding:16px;font:16px system-ui">This trip planner needs JavaScript for the itinerary, calendar, map and assistant.</p></noscript>
 
@@ -61,6 +62,10 @@
         <span class="sep">/</span><span id="trip-crumb"></span>
       </div>
       <span class="edited"></span>
+      <button class="btn-s history-btn" id="undo" aria-label="Undo" title="Undo" disabled>↶</button>
+      <button class="btn-s history-btn" id="redo" aria-label="Redo" title="Redo" disabled>↷</button>
+      <button class="btn-s" id="wishlist">Wishlist</button>
+      <button class="btn-s" type="button" data-account>Sign in</button>
       <button class="btn-s" id="top-settings" aria-label="Settings" title="Keys and settings">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94L14.4 2.81a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41L9.25 5.35c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
       </button>
@@ -175,16 +180,19 @@
   <div class="ob-top">
     <span class="ob-brand"><span class="badge" aria-hidden="true">✦</span>Trip planner</span>
     <span class="grow"></span>
-    <button type="button" class="btn-s" id="ob-settings">Keys &amp; settings</button>
+    <button class="btn-s" type="button" data-account>Sign in</button>
+      <button type="button" class="btn-s" id="ob-settings">Keys &amp; settings</button>
     <button type="button" class="btn-s" id="ob-cancel" hidden>Back to my trip</button>
   </div>
   <div class="ob-body">
     <div class="ob-panel" id="ob-welcome">
       <h1 id="ob-title">Plan a new trip</h1>
-      <p class="ob-lede">Answer a few questions and the assistant builds a day-by-day itinerary. Every stop shows up in the itinerary, the calendar and the map.</p>
+      <p class="ob-lede">Build your itinerary by hand for free, or let the assistant plan your days. Your trips stay in this browser.</p>
       <div class="ob-actions">
-        <button type="button" class="btn primary" id="ob-start">Start planning</button>
-        <button type="button" class="btn" id="ob-sample">Open the sample trip</button>
+        <button type="button" class="btn primary" id="ob-manual">Create a trip</button>
+        <button type="button" class="btn" id="ob-start">Plan with AI</button>
+        <button type="button" class="btn" id="ob-import">Import JSON</button>
+        <button type="button" class="btn" id="ob-sample">Open sample</button>
       </div>
       <p class="ob-keys" id="ob-keys" hidden></p>
       <div class="ob-trips" id="ob-trips" hidden></div>
@@ -398,6 +406,95 @@
   <div class="lb-strip" id="lb-strip"></div>
 </div>
 
+<input id="import-file" type="file" accept=".json,application/json" hidden>
+<div class="notice" id="notice" role="status" hidden></div>
+
+<dialog id="trip-dialog" class="settings editor" aria-labelledby="trip-heading">
+  <form id="trip-form">
+    <div class="settings-head"><div><h2 id="trip-heading">Create a trip</h2>
+      <p id="trip-explain">Start with empty days and add activities at your own pace.</p></div>
+      <button type="button" class="chat-toggle" data-dismiss aria-label="Close">×</button></div>
+    <label class="field" id="trip-destination"><span class="field-k">Destination</span>
+      <input name="destination" placeholder="Lisbon, Portugal" maxlength="120" required></label>
+    <label class="field"><span class="field-k">Trip name</span>
+      <input name="title" placeholder="Use destination" maxlength="120"></label>
+    <div class="pair">
+      <label class="field"><span class="field-k">First day</span><input name="start" type="date" required></label>
+      <label class="field"><span class="field-k">Last day</span><input name="end" type="date" required></label>
+    </div>
+    <label class="field"><span class="field-k">Time zone</span>
+      <input name="zone" list="time-zones" placeholder="Europe/Lisbon" required>
+      <span class="field-hint">Choose the destination’s local time zone. Trips can last up to 30 days.</span>
+    </label>
+    <datalist id="time-zones"></datalist>
+    <p class="settings-status bad" role="alert"></p>
+    <div class="settings-actions"><button class="btn primary" id="trip-save">Create trip</button><button type="button" class="btn" data-dismiss>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="activity-dialog" class="settings editor" aria-labelledby="activity-heading">
+  <form id="activity-form">
+    <div class="settings-head"><h2 id="activity-heading">Add activity</h2>
+      <button type="button" class="chat-toggle" data-dismiss aria-label="Close">×</button></div>
+    <label class="field"><span class="field-k">Activity</span>
+      <input name="title" placeholder="Lunch by the river" maxlength="240" required></label>
+    <label class="field"><span class="field-k">Day</span><select name="day"></select></label>
+    <div class="pair" id="activity-times">
+      <label class="field"><span class="field-k">Start</span><input name="start" type="time" required></label>
+      <label class="field"><span class="field-k">End</span><input name="end" type="time" required></label>
+    </div>
+    <div class="checks">
+      <label><input name="allDay" type="checkbox"> All day</label>
+      <label><input name="locked" type="checkbox"> Lock against AI edits</label>
+    </div>
+    <div class="field">
+      <label class="field-k" for="activity-place">Place <i>optional</i></label>
+      <div class="search-line">
+        <input id="activity-place" name="place" placeholder="Enter a place or search" list="trip-places" autocomplete="off" maxlength="200">
+        <button class="btn" type="button" id="choose-place">Find place</button>
+      </div>
+      <datalist id="trip-places"></datalist>
+      <div class="checks"><button type="button" class="link" id="pin-place">Pin on map</button>
+        <button type="button" id="clear-pin" hidden>Remove pin</button></div>
+    </div>
+    <div class="pair">
+      <label class="field"><span class="field-k">Category</span><select name="category"></select></label>
+      <label class="field"><span class="field-k">Getting there</span><select name="mode"></select></label>
+    </div>
+    <label class="field"><span class="field-k">Notes</span><textarea name="notes" rows="2" maxlength="3000"></textarea></label>
+    <label class="field"><span class="field-k">Link</span><input type="url" name="link" placeholder="https://" maxlength="2000"></label>
+    <p class="settings-status bad" role="alert"></p>
+    <div class="settings-actions">
+      <button class="btn primary">Save activity</button>
+      <button type="button" class="btn" data-dismiss>Cancel</button>
+      <button type="button" class="btn-s danger" id="activity-delete">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="places-dialog" class="settings editor" aria-labelledby="places-heading">
+  <form id="places-form">
+    <div class="settings-head"><div><h2 id="places-heading">Places &amp; wishlist</h2>
+      <p>Save ideas here or schedule them on a day.</p></div>
+      <button type="button" class="chat-toggle" data-dismiss aria-label="Close">×</button></div>
+    <div class="search-line"><input type="search" name="query" placeholder="Search by place or city" aria-label="Search places" maxlength="200">
+      <button class="btn" id="search-google">Search Google</button></div>
+    <div id="place-shortcuts" class="checks"></div>
+    <p class="settings-status bad" role="alert"></p>
+    <div id="place-results"></div>
+  </form>
+</dialog>
+
+<dialog id="copy-dialog" class="settings editor" aria-labelledby="copy-heading">
+  <form id="copy-form">
+    <div class="settings-head"><h2 id="copy-heading">Copy activities</h2>
+      <button type="button" class="chat-toggle" data-dismiss aria-label="Close">×</button></div>
+    <label class="field"><span class="field-k">Copy to</span><select name="day"></select></label>
+    <p class="settings-status bad" role="alert"></p>
+    <div class="settings-actions"><button class="btn primary">Copy activities</button><button type="button" class="btn" data-dismiss>Cancel</button></div>
+  </form>
+</dialog>
+
 <dialog id="slot-dialog" class="settings slot-dialog" aria-labelledby="slot-title">
   <form id="slot-form">
     <div class="settings-head">
@@ -435,9 +532,51 @@
     <p class="settings-status" id="slot-status" role="status"></p>
     <div class="settings-actions">
       <button type="submit" class="btn primary">Ask the assistant</button>
+      <button type="button" class="btn" id="slot-manual">Add manually</button>
       <button type="button" class="btn" id="slot-cancel">Cancel</button>
     </div>
   </form>
+</dialog>
+
+<dialog class="settings editor" id="open-map" aria-labelledby="map-heading">
+  <div class="settings-head"><h2 id="map-heading">Trip map</h2>
+    <button type="button" class="chat-toggle" data-dismiss aria-label="Close map">×</button></div>
+  <p id="map-hint" class="field-hint"></p>
+  <div id="open-canvas"></div>
+  <button type="button" class="btn primary" id="apply-pin" hidden>Use this pin</button>
+</dialog>
+<dialog class="settings editor" id="account" aria-labelledby="account-heading">
+  <div class="settings-head">
+    <div><h2 id="account-heading">Trip account</h2><p id="sync-state">Sign in to sync trips across devices. Local planning is always available.</p></div>
+    <button type="button" class="chat-toggle" data-dismiss aria-label="Close account">×</button>
+  </div>
+  <form id="auth-form">
+    <label class="field"><span class="field-k">Username</span>
+      <input name="username" autocomplete="username" minlength="3" maxlength="32" required placeholder="Your username"></label>
+    <label class="field"><span class="field-k">Password</span>
+      <input type="password" name="password" autocomplete="current-password" minlength="12" maxlength="256" required placeholder="At least 12 characters"></label>
+    <div class="settings-actions">
+      <button type="submit" value="login" class="btn primary">Sign in</button>
+      <button type="submit" value="register" class="btn">Create account</button>
+    </div>
+    <span class="field-hint">Use a unique password. Password recovery is unavailable. Local trips are copied only when you choose.</span>
+  </form>
+  <div id="account-panel" hidden>
+    <div><b id="account-user"></b><div id="account-id" class="field-hint"></div></div>
+    <div class="settings-actions">
+      <button class="btn" id="sync-now">Sync now</button>
+      <button class="btn" id="migrate" hidden>Copy local trips</button>
+      <button class="btn" id="refresh-trips" hidden>Reload trips</button>
+      <button class="btn" id="resolve" hidden>Keep both</button>
+    </div>
+    <h3 class="settings-sec">Hosted AI</h3>
+    <div class="field-hint" id="usage"></div>
+    <div class="settings-actions">
+      <button class="btn" id="account-settings">AI settings</button>
+      <button class="btn" id="logout">Sign out</button>
+    </div>
+  </div>
+  <p id="account-feedback" class="settings-status bad" role="alert"></p>
 </dialog>
 
 <dialog id="settings" class="settings" aria-labelledby="settings-title">
@@ -445,12 +584,18 @@
     <div class="settings-head">
       <div>
         <h2 id="settings-title">Keys &amp; settings</h2>
-        <p>Both keys are stored in this browser only and sent only to their own service.</p>
+        <p>Personal keys stay in this browser and go directly to their provider. Hosted AI uses the server’s key.</p>
       </div>
       <button type="button" class="chat-toggle" id="settings-close" aria-label="Close settings">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
       </button>
     </div>
+    <label class="field" id="ai-provider" hidden>
+      <span class="field-k">AI source</span>
+      <select id="ai-source"><option value="personal">Personal DeepSeek key</option><option value="hosted">Hosted AI</option></select>
+      <span class="field-hint" id="hosted-description"></span>
+    </label>
+    <div id="personal-ai">
     <h3 class="settings-sec">DeepSeek — itinerary generation and the trip assistant</h3>
     <label class="field">
       <span class="field-k">API key</span>
@@ -462,12 +607,13 @@
       <span class="field-hint" id="key-hint">Create a key at <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com</a>. Your answers and the trip plan are sent to DeepSeek when you generate a trip or ask a question.</span>
     </label>
     <label class="field">
-      <span class="field-k">Assistant model</span>
+      <span class="field-k">Planning and assistant model</span>
       <select id="model">
         <option value="deepseek-flash">deepseek-flash — fast and cheap</option>
         <option value="deepseek-v4-pro">deepseek-v4-pro — slower, more careful</option>
       </select>
     </label>
+    </div>
     <h3 class="settings-sec">Google Maps Platform — map, places, photos and routes</h3>
     <label class="field">
       <span class="field-k">API key</span>
@@ -490,13 +636,9 @@
   </form>
 </dialog>
 
-<script src="assets/google.js?v=20261102-1"></script>
-<script src="assets/settings.js?v=20261102-1"></script>
-<script src="assets/trips.js?v=20261102-1"></script>
-<script src="assets/routing.js?v=20261102-1"></script>
-<script src="assets/app.js?v=20261102-1"></script>
-<script src="assets/assistant.js?v=20261102-1"></script>
-<script src="assets/generator.js?v=20261102-1"></script>
-<script src="assets/onboarding.js?v=20261102-1"></script>
+<script src="assets/trips.js"></script>
+<script src="assets/planner.js"></script>
+<script src="assets/cloud.js"></script>
+<script type="module" src="assets/boot.js"></script>
 </body>
 </html>

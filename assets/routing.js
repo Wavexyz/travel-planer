@@ -8,7 +8,7 @@
 */
 (() => {
 const ROUTES = "https://routes.googleapis.com/directions/v2:computeRoutes";
-const CACHE_KEY = "trip-route-session-v1";
+const CACHE_KEY = "trip-route-session-v2";
 const MAX_CACHE = 300;
 const FIELDS = [
   "routes.duration", "routes.distanceMeters", "routes.polyline.encodedPolyline",
@@ -184,7 +184,7 @@ async function routeLeg({ kind, from, to, departISO }) {
   kind = kind === "taxi" ? "car" : kind;
   if (kind === "flight") {
     const r = fallback("flight", from, to, "flight");
-    r.approximate = false; r.schematic = true;
+    r.schematic = true;
     return r;
   }
   const timeKey = departISO ? String(departISO).slice(0, 16) : "";
@@ -198,7 +198,8 @@ async function routeLeg({ kind, from, to, departISO }) {
     if (kind === "bus") {
       try {
         const r = await computeRoute("car", from, to);
-        r.legs.forEach(l => { l.kind = "bus"; });
+        r.approximate = true;
+        r.legs.forEach(l => { l.kind = "bus"; l.approximate = true; });
         r.source = "google-road";
         return remember(key, r);
       } catch {}

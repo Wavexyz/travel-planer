@@ -1,5 +1,5 @@
 "use strict";
-/* Trip assistant — DeepSeek chat with a browser-held key. */
+/* Trip assistant with streamed replies and user-approved changes. */
 (() => {
 const UI = window.TripUI;
 if (!UI) return;
@@ -8,15 +8,13 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = UI.esc;
 
-const API = "https://api.deepseek.com/chat/completions";
-const K_CHAT = "trip-chat:" + D.id;
+const K_CHAT = Cloud.prefix + "trip-chat:" + D.id;
 const msgsEl = $("#msgs");
 const askEl = $("#ask");
 const sendBtn = $("#send");
 const noteEl = $("#chatnote");
 
-let apiKey = TripSettings.deepseekKey();
-let model = TripSettings.model();
+
 let chatLog = loadChat();
 let busy = false, controller = null, flashTimer = null, keyProblem = false;
 let slot = null, slotData = null, pendingSend = null;
@@ -73,6 +71,7 @@ function extractPlan(text) {
   if (!last) return null;
   let raw;
   try { raw = JSON.parse(last.trim()); } catch { return null; }
+  if (!raw || raw.changes !== undefined) return null;
   const placeId = raw.placeId || raw.place || raw.place_id;
   const place = UI.P[placeId];
   if (!place) return null;
@@ -108,31 +107,13 @@ function lastJsonObject(text) {
 }
 function extractChanges(text) {
   const raw = lastJsonObject(text);
-  if (!raw || !Array.isArray(raw.changes)) return null;
-  const allowed = new Set(["add", "move", "edit", "remove"]);
-  const changes = [];
-  for (const c of raw.changes) {
-    if (!c || !allowed.has(String(c.op).toLowerCase())) continue;
-    const op = String(c.op).toLowerCase();
-    const out = { ...c, op };
-    if (op === "add") {
-      const placeId = c.placeId || c.place;
-      if (!UI.P[placeId] || !normTime(c.start) || !normTime(c.end)) continue;
-      out.placeId = placeId;
-      out.day = +c.day;
-      if (!(out.day >= 1 && out.day <= UI.DAYS.length)) continue;
-    } else {
-      if (!c.sid) continue;
-      out.sid = String(c.sid).trim();
-    }
-    if (op === "move") {
-      out.day = c.day != null ? +c.day : undefined;
-      if (out.day != null && !(out.day >= 1 && out.day <= UI.DAYS.length)) continue;
-    }
-    changes.push(out);
-  }
-  if (!changes.length) return null;
-  return { summary: String(raw.summary || "Proposed plan changes").slice(0, 160), changes };
+  if (!raw || raw.changes === undefined) return null;
+  try {
+    const draft = structuredClone(D);
+    Planner.aiChanges(draft, raw.changes);
+    Planner.validate(draft);
+    return { summary: String(raw.summary || "Proposed plan changes").slice(0, 160), changes: raw.changes };
+  } catch (err) { return { error: err.message }; }
 }
 function changeItem(sid) {
   for (const day of UI.DAYS) {
@@ -170,7 +151,7 @@ function appendChangeCard(prose, proposal) {
   card.className = "plan-card change-card";
   card.innerHTML = `
     <div class="plan-h"><span class="tag">Proposed changes</span><b>${esc(proposal.summary)}</b></div>
-    <p class="plan-note">Review this before applying. It changes the plan saved in this browser.</p>
+    <p class="plan-note">Review this before applying. It changes your saved trip.</p>
     <div class="change-list">${proposal.changes.map(changeRow).join("")}</div>
     <p class="plan-warn" data-warn hidden></p>
     <div class="plan-actions">
@@ -260,8 +241,13 @@ function appendPlanCard(prose, plan) {
   if (existing) markAdded();
 
   addBtn.onclick = () => {
-    const item = UI.addActivity(plan);
-    if (!item) return;
+    const res = UI.applyChanges([{ op: "add", ...plan }]);
+    if (!res.ok) {
+      const warn = card.querySelector("[data-warn]");
+      warn.textContent = res.error;
+      warn.hidden = false;
+      return;
+    }
     markAdded();
     if (slot && slot.day === plan.day) clearSlot();
   };
@@ -304,7 +290,12 @@ function renderAnswer(el, text, final) {
   if (!final) return;
   const changes = extractChanges(text);
   const plan = changes ? null : extractPlan(text);
-  if (changes) appendChangeCard(prose, changes);
+  if (changes?.error) {
+    const warning = document.createElement("p");
+    warning.className = "err";
+    warning.textContent = "No changes applied. " + changes.error;
+    prose.append(warning);
+  } else if (changes) appendChangeCard(prose, changes);
   else if (plan) appendPlanCard(prose, plan);
   const acts = directives(text);
   if (!acts.length) return;
@@ -369,9 +360,9 @@ function requestSlot({ day, start, end, prompt }) {
   updateSlotBanner();
   renderSuggestions();
   UI.openChat();
-  if (!apiKey) {
+  if (!TripSettings.enabled()) {
     pendingSend = q;
-    flash("Add a DeepSeek key to plan this slot.");
+    flash("Choose an AI source to plan this slot.");
     settingsOpen();
     return;
   }
@@ -380,6 +371,10 @@ function requestSlot({ day, start, end, prompt }) {
   send();
 }
 
+addEventListener("trip-edited", () => {
+  slotData = null;
+  if (slot && !D.days[slot.day - 1]) clearSlot();
+});
 function buildSlotData(prompt) {
   if (!slot) return null;
   const day = UI.DAYS[slot.day - 1];
@@ -463,7 +458,7 @@ function settingsOpen() {
   TripSettings.open({
     focus: "deepseek",
     onSaved: () => {
-      if (!pendingSend || !apiKey) { pendingSend = null; return; }
+      if (!pendingSend || !TripSettings.enabled()) { pendingSend = null; return; }
       const p = pendingSend;
       pendingSend = null;
       askEl.value = p;
@@ -472,13 +467,7 @@ function settingsOpen() {
     },
   });
 }
-addEventListener("trip-settings", () => {
-  const next = TripSettings.deepseekKey();
-  if (next !== apiKey) keyProblem = false;
-  apiKey = next;
-  model = TripSettings.model();
-  updateComposer();
-});
+addEventListener("trip-settings", () => { keyProblem = false; updateComposer(); });
 $("#chat-settings").addEventListener("click", settingsOpen);
 
 /* ---------- Composer ---------- */
@@ -490,8 +479,9 @@ function flash(text) {
 }
 function updateComposer() {
   const status = $("#ai-status");
+  const model = TripSettings.hosted() ? "Hosted · " + Cloud.ai.model : TripSettings.model();
   if (busy) { status.textContent = "Thinking…"; status.className = ""; }
-  else if (!apiKey) { status.textContent = "Not connected"; status.className = ""; }
+  else if (!TripSettings.enabled()) { status.textContent = "Not connected"; status.className = ""; }
   else if (keyProblem) { status.textContent = "Check API key"; status.className = "warn"; }
   else { status.textContent = model; status.className = "ok"; }
   sendBtn.setAttribute("aria-label", busy ? "Stop" : "Send");
@@ -500,10 +490,10 @@ function updateComposer() {
     : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>';
   if (flashTimer) return;
   noteEl.hidden = false;
-  if (!apiKey) {
-    noteEl.innerHTML = `Ask your own questions — <button type="button" id="connect-key">add a DeepSeek key</button>. The rest of the page works without one.`;
+  if (!TripSettings.enabled()) {
+    noteEl.innerHTML = `Ask your own questions — <button type="button" id="connect-key">choose an AI source</button>. The rest of the page works without one.`;
   } else {
-    noteEl.innerHTML = `Answers via DeepSeek · ${esc(model)}. <button type="button" id="connect-key">Settings</button>`;
+    noteEl.innerHTML = `Answers via ${esc(model)}. <button type="button" id="connect-key">Settings</button>`;
   }
   $("#connect-key")?.addEventListener("click", settingsOpen);
 }
@@ -527,7 +517,7 @@ $("#suggest").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b || busy) return;
   askEl.value = b.textContent;
   autosize();
-  if (!apiKey) { settingsOpen(); return; }
+  if (!TripSettings.enabled()) { settingsOpen(); return; }
   send();
 });
 renderSuggestions();
@@ -537,7 +527,7 @@ function systemPrompt() {
   const cat = Object.values(UI.P).map(p =>
     `${p.id} | ${p.name} | ${p.kind}${p.suggested ? " (suggested restaurant)" : ""} | ${p.city || ""}`).join("\n");
   const days = D.days.map(d => `Day ${d.d} (${UI.fmtDay(d.date)}) — ${d.title}${d.stay ? " — stay: " + d.stay : ""}\n` +
-    d.items.map(i => `  ${i.sid || "?"} | ${i.allDay ? "all day" : i.s + "–" + i.e} | ${i.t}${i.p ? " [" + i.p + "]" : ""}${i.added ? " [added]" : ""}`).join("\n")).join("\n");
+    d.items.map(i => `  ${i.sid || "?"} | ${i.allDay ? "all day" : i.s + "–" + i.e} | ${i.t}${i.p ? " [" + i.p + "]" : ""}${i.locked ? " [locked]" : ""}`).join("\n")).join("\n");
   const m = D.meta;
   return `You are the trip assistant inside a private trip-planning page: "${m.title}", ${UI.fmtDay(m.start)} – ${UI.fmtDay(m.end)} ${m.end.slice(0, 4)} (${m.days} days), ${m.routeLine || ""}.
 What the traveller told us:
@@ -563,6 +553,7 @@ When the user asks for a concrete change, end your answer with one fenced JSON b
   {"op":"remove","sid":"ITEM_SID"}
 ]}
 \`\`\`
+- Do not change locked activities or overlap timed activities.
 - Copy sids exactly from CURRENT ITINERARY (the first field on each line). Never invent a sid.
 - add: day, start, end, placeId from the catalogue, title, optional note, travelMode walk|rail|bus|car.
 - move: sid, target day, new start/end.
@@ -604,7 +595,7 @@ async function readError(res) {
 async function send() {
   const q = askEl.value.trim();
   if (!q || busy) return;
-  if (!apiKey) { settingsOpen(); return; }
+  if (!TripSettings.enabled()) { settingsOpen(); return; }
   if (slot) {
     try { slotData = buildSlotData(q); updateSlotBanner(); }
     catch { slotData = null; }
@@ -631,20 +622,16 @@ async function send() {
 
   busy = true; updateComposer();
   controller = new AbortController();
+  const client = TripAI.connect();
 
   try {
     const context = [
       { role: "system", content: systemPrompt() },
-      ...chatLog.slice(-12).map(m => ({ role: m.role, content: m.role === "assistant" ? cleanForRender(m.content) : m.content })),
+      ...chatLog.slice(-12).map(m => ({ role: m.role, content: m.role === "assistant" ? cleanForRender(m.content) : m.content })).filter(m => m.content.trim()),
     ];
-    const res = await fetch(API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + apiKey },
-      body: JSON.stringify({ model, messages: context, stream: true, ...(model === "deepseek-v4-pro" ? { max_tokens: 6000 } : { thinking: { type: "disabled" }, temperature: 0.4, max_tokens: 1600 }) }),
-      signal: controller.signal,
-    });
+    const res = await client.request("chat", context, controller.signal);
     if (!res.ok) throw await readError(res);
-    if (!res.body) throw new Error("This browser could not read DeepSeek's stream.");
+    if (!res.body) throw new Error("This browser could not read the AI stream.");
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -682,7 +669,7 @@ async function send() {
     if (!text.trim()) {
       el.remove();
       chatLog.pop(); saveChat();
-      flash("DeepSeek returned an empty answer. Try asking again.");
+      flash("The assistant returned an empty answer. Try asking again.");
       return;
     }
     renderAnswer(el, text, true);
@@ -693,8 +680,8 @@ async function send() {
   } catch (err) {
     finished = true;
     cancelAnimationFrame(raf);
-    const msg = friendlyError(err);
-    if (err?.status === 401) { keyProblem = true; updateComposer(); }
+    const msg = client.hosted && err.name !== "AbortError" ? err.message : friendlyError(err);
+    if (!client.hosted && err?.status === 401) { keyProblem = true; updateComposer(); }
     if (msg) {
       if (text.trim()) {
         renderAnswer(el, text, true);
@@ -726,10 +713,9 @@ async function send() {
 /* ---------- Boot ---------- */
 renderSeed();
 updateComposer();
-if (apiKey) $("#ai-status").classList.add("ok");
+if (TripSettings.enabled()) $("#ai-status").classList.add("ok");
 addEventListener("storage", e => {
   if (e.key === TripSettings.K_DS) {
-    apiKey = TripSettings.deepseekKey();
     updateComposer();
   }
 });
